@@ -6,6 +6,18 @@ Changelog
 ------------------
 - Dropped support for Python 3.8 (:pr:`106`) `Guido Imperiale`_
 - New object :class:`KeyMap` (:pr:`110`) `Guido Imperiale`_
+- :class:`Buffer` fast-layer metering can now be inspected and corrected while
+  the service is running: new methods :meth:`Buffer.accounting` and
+  :meth:`Buffer.revise` atomically adopt a new weight rule and/or budget on
+  the same object, re-measuring every billed value; :class:`RevisionError`
+  reports values a submitted rule cannot measure
+- New scoped, billed borrows of fast-layer keys: :meth:`Buffer.borrow` returns
+  a :class:`Borrow` handle that pins the confirmed keys in the fast layer for
+  the duration of a preview; :class:`Accounting` reports how much of the
+  budget is locked in active borrows
+- :class:`LRU` keys can now be protected from eviction with :meth:`LRU.pin`
+  and :meth:`LRU.unpin`; a concurrent :meth:`LRU.evict_until_below_target`
+  call no longer busy-waits while another thread's eviction is in flight
 
 
 3.0.0 - 2023-04-17

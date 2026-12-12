@@ -9,6 +9,7 @@ from collections.abc import (
     MutableMapping,
     ValuesView,
 )
+from itertools import chain
 
 from zict.common import KT, VT, NoDefault, ZictBase, close, flush, locked, nodefault
 from zict.utils import InsertionSortedSet
@@ -77,6 +78,10 @@ class LRU(ZictBase[KT, VT]):
     weights: dict[KT, float]
     closed: bool
     total_weight: float
+    #: Keys that may not be evicted. See :meth:`pin` and :meth:`unpin`.
+    #: This is managed by :class:`zict.Buffer` to implement borrows; you
+    #: normally should not touch it directly.
+    pinned: set[KT]
     _cancel_evict: dict[KT, bool]
 
     def __init__(
@@ -109,6 +114,7 @@ class LRU(ZictBase[KT, VT]):
         self.total_weight = sum(self.weights.values())
         self.order = InsertionSortedSet(d)
         self.heavy = InsertionSortedSet(k for k, v in self.weights.items() if v >= n)
+        self.pinned = set()
         self.closed = False
         self._cancel_evict = {}
 
@@ -165,6 +171,24 @@ class LRU(ZictBase[KT, VT]):
         self.weights[key] = weight
         self.total_weight += weight
 
+    @locked
+    def pin(self, key: KT) -> None:
+        """Prevent *key* from being evicted until :meth:`unpin` is called.
+        Pinned keys are skipped by :meth:`evict` and
+        :meth:`evict_until_below_target`; their weight still counts towards
+        ``total_weight``.
+
+        This is a low-level building block, used by :class:`zict.Buffer` to
+        implement borrows. It is not reference-counted: a single ``unpin``
+        undoes any number of ``pin`` calls for the same key.
+        """
+        self.pinned.add(key)
+
+    @locked
+    def unpin(self, key: KT) -> None:
+        """Undo :meth:`pin`. Idempotent."""
+        self.pinned.discard(key)
+
     def evict_until_below_target(self, n: float | None = None) -> None:
         """Evict key/value pairs until the total weight falls below n
 
@@ -177,9 +201,18 @@ class LRU(ZictBase[KT, VT]):
             n = self.n
         while self.total_weight + self.offset > n and not self.closed:
             try:
-                self.evict()
+                k, v, _ = self.evict()
             except KeyError:
                 return  # Multithreaded race condition
+            if k is None:
+                if self._cancel_evict:
+                    # Another thread is already evicting the next candidate;
+                    # its own evict_until_below_target() call will keep going
+                    # once it is done. Don't busy-wait on it here.
+                    return
+                # The eviction was cancelled by a concurrent write or delete;
+                # keep evicting the rest of the LRU.
+                continue
 
     @locked
     def evict(
@@ -187,6 +220,11 @@ class LRU(ZictBase[KT, VT]):
     ) -> tuple[KT, VT, float] | tuple[None, None, float]:
         """Evict least recently used key, or least recently inserted key with individual
         weight > n, if any. You may also evict a specific key.
+
+        Pinned keys (see :meth:`pin`) are never selected; requesting an explicit
+        pinned key raises KeyError. If the selected key's eviction is already in
+        flight in another thread, this returns (None, None, 0) instead of
+        running the on_evict callbacks a second time concurrently.
 
         This is typically called from internal use, but can be externally
         triggered as well.
@@ -200,10 +238,15 @@ class LRU(ZictBase[KT, VT]):
         only possible in multithreaded access.
         """
         if key is nodefault:
-            try:
-                key = next(iter(self.heavy or self.order))
-            except StopIteration:
+            if not self.d:
                 raise KeyError("evict(): dictionary is empty")
+            for key in chain(self.heavy, self.order):
+                if key not in self.pinned:
+                    break
+            else:
+                raise KeyError("evict(): no evictable key")
+        elif key in self.pinned:
+            raise KeyError(f"evict(): key {key!r} is pinned")
 
         if key in self._cancel_evict:
             return None, None, 0

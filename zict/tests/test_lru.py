@@ -370,6 +370,92 @@ def test_update_offset():
     assert evicted == ["x", "z"]
 
 
+def test_pin_unpin():
+    evicted = []
+    lru = LRU(3, {}, on_evict=lambda k, v: evicted.append(k), weight=lambda k, v: v)
+    lru["x"] = 1
+    lru["y"] = 1
+    lru["z"] = 1
+
+    # Pinned keys are skipped by eviction; their weight still counts
+    lru.pin("x")
+    lru["w"] = 1
+    assert evicted == ["y"]
+    assert "x" in lru
+    assert lru.total_weight == 3
+
+    # Pinning is not reference-counted
+    lru.pin("x")
+    lru.unpin("x")
+    assert "x" not in lru.pinned
+    lru["v"] = 1
+    assert evicted == ["y", "x"]
+
+    # Everything pinned: evict() and evict_until_below_target() give up
+    lru.pin("z")
+    lru.pin("w")
+    lru.pin("v")
+    with pytest.raises(KeyError, match="no evictable key"):
+        lru.evict()
+    lru.evict_until_below_target(0)
+    assert lru.total_weight == 3
+    assert evicted == ["y", "x"]
+
+    # An explicit pinned key cannot be evicted either
+    with pytest.raises(KeyError, match="pinned"):
+        lru.evict("z")
+
+    lru.unpin("z")
+    assert lru.evict() == ("z", 1, 1)
+    assert evicted == ["y", "x", "z"]
+
+    # Deleting and overwriting pinned keys is allowed; only eviction is blocked
+    lru.pin("w")
+    lru["w"] = 5
+    assert lru["w"] == 5
+    del lru["w"]
+    assert "w" not in lru
+    lru.unpin("w")
+
+
+def test_evict_defers_to_in_flight_eviction():
+    """While a key is being evicted by another thread, a concurrent
+    evict_until_below_target() returns instead of busy-waiting for the
+    in-flight eviction; the in-flight evictor's own loop keeps evicting until
+    its target is reached.
+    """
+    ev1 = threading.Event()
+    ev2 = threading.Event()
+    evicted = []
+
+    def cb(k, v):
+        evicted.append(k)
+        if k == "x":
+            ev1.set()
+            assert ev2.wait(timeout=5)
+
+    lru = LRU(3, {}, on_evict=cb, weight=lambda k, v: v)
+    lru.set_noevict("x", 1)
+    lru.set_noevict("y", 1)
+    lru.set_noevict("z", 1)
+
+    with ThreadPoolExecutor(1) as ex:
+        # x's eviction stalls inside the callback
+        fut = ex.submit(lru.evict_until_below_target, 1)
+        assert ev1.wait(timeout=5)
+        # A concurrent eviction pass neither spins nor waits for the stalled
+        # eviction: it defers to the in-flight evictor
+        lru.evict_until_below_target(1)
+        assert evicted == ["x"]
+        assert lru.total_weight == 3
+        ev2.set()
+        fut.result(timeout=5)
+
+    # The in-flight evictor continued its own loop until the target
+    assert evicted == ["x", "y"]
+    assert lru.total_weight == 1
+
+
 @pytest.mark.parametrize("event", ("set", "set_noevict", "del"))
 def test_cancel_evict(event):
     """See also:

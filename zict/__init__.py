@@ -1,5 +1,8 @@
 from zict.async_buffer import AsyncBuffer as AsyncBuffer
+from zict.buffer import Accounting as Accounting
+from zict.buffer import Borrow as Borrow
 from zict.buffer import Buffer as Buffer
+from zict.buffer import RevisionError as RevisionError
 from zict.cache import Cache as Cache
 from zict.cache import WeakValueMapping as WeakValueMapping
 from zict.file import File as File

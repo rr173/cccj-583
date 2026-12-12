@@ -72,6 +72,12 @@ Additionally, **zict** makes available the following general-purpose objects:
    :members:
 .. autoclass:: WeakValueMapping
    :members:
+.. autoclass:: Accounting
+   :members:
+.. autoclass:: Borrow
+   :members:
+.. autoexception:: RevisionError
+   :members:
 
 
 Changelog
