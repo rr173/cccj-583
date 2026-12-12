@@ -61,6 +61,8 @@ API
    :members:
 .. autoclass:: LRU
    :members:
+.. autoclass:: RevisionStore
+   :members:
 .. autoclass:: Sieve
    :members:
 .. autoclass:: Zip
